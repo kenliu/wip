@@ -20,9 +20,9 @@ struct Cli {
     /// Run a scan in the background while the TUI is open
     #[arg(long)]
     background_scan: bool,
-    /// Filter sessions to a project directory [default: current directory]
-    #[arg(short, long, default_value = ".", hide_default_value = true)]
-    project: String,
+    /// Filter sessions to a project directory [default: current directory when flag is given]
+    #[arg(short, long)]
+    project: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -63,10 +63,13 @@ enum IndexAction {
     Clear,
 }
 
-pub fn matches_project(session_cwd: Option<&str>, project_dir: &str) -> bool {
-    match session_cwd {
-        Some(cwd) => cwd.starts_with(project_dir),
-        None => false,
+pub fn matches_project(session_cwd: Option<&str>, project_dir: Option<&str>) -> bool {
+    match project_dir {
+        None => true,
+        Some(dir) => match session_cwd {
+            Some(cwd) => cwd.starts_with(dir),
+            None => false,
+        },
     }
 }
 
@@ -75,14 +78,17 @@ async fn main() {
     dotenvy::dotenv().ok();
     let cli = Cli::parse();
 
-    let project_dir = std::fs::canonicalize(&cli.project)
-        .unwrap_or_else(|_| std::path::PathBuf::from(&cli.project))
-        .to_string_lossy()
-        .to_string();
+    let project_dir = cli.project.map(|p| {
+        let path = if p == "." { std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")) } else { std::path::PathBuf::from(&p) };
+        std::fs::canonicalize(&path)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .to_string()
+    });
 
     let result = match cli.command {
-        None => user_mode::run(cli.background_scan, &project_dir).await,
-        Some(Command::Fast) => fast_mode::run(&project_dir).await,
+        None => user_mode::run(cli.background_scan, project_dir.as_deref()).await,
+        Some(Command::Fast) => fast_mode::run(project_dir.as_deref()).await,
         Some(Command::Scan { force }) => scan_mode::run(force, false).await,
         Some(Command::Install) => install_mode::install(),
         Some(Command::Uninstall) => install_mode::uninstall(),
@@ -111,19 +117,98 @@ fn flag_session(prefix: &str, flagged: bool) -> Result<(), Box<dyn std::error::E
     let _lock = index::acquire_lock()?;
     let mut idx = index::Index::load(&path)?;
 
-    let session = idx.find_by_prefix(prefix)?;
-    let session_id = session.session_id.clone();
-    let summary = session.summary.clone();
+    // Resolve the session ID. Clone eagerly so the immutable borrow of `idx` from
+    // find_by_prefix is released before we may need to mutate `idx` below.
+    let found = idx
+        .find_by_prefix(prefix)
+        .map(|s| (s.session_id.clone(), s.summary.clone()));
+
+    let (session_id, summary) = match found {
+        Ok(pair) => pair,
+        Err(e) => {
+            // The session you're flagging is often the one you're *in*, which the
+            // scanner hasn't indexed yet: it skips files modified in the last 30s and
+            // only runs periodically. When flagging, fall back to indexing the session
+            // straight from its JSONL file on disk (no LLM call). The next scan fills
+            // in the summary. For unflag there's nothing useful to do, so keep erroring.
+            if flagged {
+                let id = index_session_from_disk(&mut idx, prefix)?;
+                (id, String::new())
+            } else {
+                return Err(e.into());
+            }
+        }
+    };
 
     idx.set_flagged(&session_id, flagged);
     idx.save(&path)?;
 
+    let label = if summary.is_empty() { "(awaiting summary on next scan)" } else { &summary };
     if flagged {
-        println!("Flagged session {} ({})", session_id, summary);
+        println!("Flagged session {} {}", session_id, label);
     } else {
-        println!("Unflagged session {} ({})", session_id, summary);
+        println!("Unflagged session {} {}", session_id, label);
     }
     Ok(())
+}
+
+/// Build an index entry for a session that hasn't been scanned yet by reading its
+/// JSONL file directly. Used by `wip flag` so you can flag the session you're
+/// currently in before the scanner has had a chance to summarize it. Returns the
+/// resolved session ID. No LLM call is made — `summary`/`left_off` are left empty
+/// and `file_modified_at` is set to the real mtime so the next scan re-summarizes it.
+fn index_session_from_disk(
+    idx: &mut index::Index,
+    session_id: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    use index::{SessionEntry, SessionStatus};
+
+    // Session JSONL files live at ~/.claude/projects/<project>/<session-id>.jsonl.
+    let home = dirs::home_dir().ok_or("Could not find home directory")?;
+    let pattern = home
+        .join(".claude/projects/**")
+        .join(format!("{session_id}.jsonl"));
+    let file = glob::glob(&pattern.to_string_lossy())?
+        .filter_map(Result::ok)
+        .next()
+        .ok_or_else(|| {
+            format!("No session found matching '{session_id}': not in index and no JSONL file on disk")
+        })?;
+
+    let context = scan_mode::jsonl_parser::parse_and_extract(&file)?;
+    let continuation = scan_mode::jsonl_parser::is_continuation_session(&file);
+
+    let meta = std::fs::metadata(&file)?;
+    let file_modified_at = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    idx.upsert(SessionEntry {
+        path: file.to_string_lossy().to_string(),
+        session_id: session_id.to_string(),
+        provider: "claude-code".to_string(),
+        // Flagging from inside a session means it's live, so it's in progress by definition.
+        status: SessionStatus::InProgress,
+        file_modified_at,
+        last_scanned_at: 0,
+        summary: String::new(),
+        left_off: String::new(),
+        cwd: context.cwd,
+        continuation,
+        last_prompt: context.last_prompt,
+        manually_done: false,
+        flagged: false, // the caller sets this via set_flagged
+        custom_title: context.custom_title,
+        file_size_bytes: meta.len(),
+        turn_count: context.turn_count,
+        message_count: context.message_count,
+        duration_secs: context.duration_secs,
+    });
+
+    Ok(session_id.to_string())
 }
 
 fn index_clear() -> Result<(), Box<dyn std::error::Error>> {
