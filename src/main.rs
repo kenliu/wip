@@ -55,6 +55,11 @@ enum Command {
         /// Full or partial session ID
         session_id: String,
     },
+    /// Mark a session done by ID, hiding it from views (supports unique prefix matching)
+    Done {
+        /// Full or partial session ID
+        session_id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -98,6 +103,7 @@ async fn main() {
         Some(Command::Stats) => stats_mode::run(),
         Some(Command::Flag { session_id }) => flag_session(&session_id, true),
         Some(Command::Unflag { session_id }) => flag_session(&session_id, false),
+        Some(Command::Done { session_id }) => done_session(&session_id),
     };
 
     if let Err(e) = result {
@@ -112,43 +118,74 @@ async fn main() {
     }
 }
 
+/// Resolve a prefix to a (session_id, summary) pair. If no indexed session matches
+/// and `index_if_missing` is set, fall back to indexing the session from its JSONL
+/// file on disk — the session you're acting on is often the one you're *in*, which
+/// the scanner hasn't indexed yet (it skips files modified in the last 30s and only
+/// runs periodically). The freshly indexed entry has an empty summary; the next scan
+/// fills it in.
+fn resolve_session(
+    idx: &mut index::Index,
+    prefix: &str,
+    index_if_missing: bool,
+) -> Result<(String, String), Box<dyn std::error::Error>> {
+    // Clone eagerly so the immutable borrow of `idx` from find_by_prefix is released
+    // before we may need to mutate `idx` in the fallback path.
+    let found = idx
+        .find_by_prefix(prefix)
+        .map(|s| (s.session_id.clone(), s.summary.clone()));
+
+    match found {
+        Ok(pair) => Ok(pair),
+        Err(e) => {
+            if index_if_missing {
+                Ok((index_session_from_disk(idx, prefix)?, String::new()))
+            } else {
+                Err(e.into())
+            }
+        }
+    }
+}
+
+/// Format a session's summary for CLI output, falling back to a placeholder when the
+/// session was just indexed from disk and hasn't been summarized yet.
+fn summary_label(summary: &str) -> &str {
+    if summary.is_empty() {
+        "(awaiting summary on next scan)"
+    } else {
+        summary
+    }
+}
+
 fn flag_session(prefix: &str, flagged: bool) -> Result<(), Box<dyn std::error::Error>> {
     let path = index::index_path();
     let _lock = index::acquire_lock()?;
     let mut idx = index::Index::load(&path)?;
 
-    // Resolve the session ID. Clone eagerly so the immutable borrow of `idx` from
-    // find_by_prefix is released before we may need to mutate `idx` below.
-    let found = idx
-        .find_by_prefix(prefix)
-        .map(|s| (s.session_id.clone(), s.summary.clone()));
-
-    let (session_id, summary) = match found {
-        Ok(pair) => pair,
-        Err(e) => {
-            // The session you're flagging is often the one you're *in*, which the
-            // scanner hasn't indexed yet: it skips files modified in the last 30s and
-            // only runs periodically. When flagging, fall back to indexing the session
-            // straight from its JSONL file on disk (no LLM call). The next scan fills
-            // in the summary. For unflag there's nothing useful to do, so keep erroring.
-            if flagged {
-                let id = index_session_from_disk(&mut idx, prefix)?;
-                (id, String::new())
-            } else {
-                return Err(e.into());
-            }
-        }
-    };
+    // Index a missing session only when flagging; unflag has nothing useful to create.
+    let (session_id, summary) = resolve_session(&mut idx, prefix, flagged)?;
 
     idx.set_flagged(&session_id, flagged);
     idx.save(&path)?;
 
-    let label = if summary.is_empty() { "(awaiting summary on next scan)" } else { &summary };
-    if flagged {
-        println!("Flagged session {} {}", session_id, label);
-    } else {
-        println!("Unflagged session {} {}", session_id, label);
-    }
+    let verb = if flagged { "Flagged" } else { "Unflagged" };
+    println!("{} session {} {}", verb, session_id, summary_label(&summary));
+    Ok(())
+}
+
+fn done_session(prefix: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let path = index::index_path();
+    let _lock = index::acquire_lock()?;
+    let mut idx = index::Index::load(&path)?;
+
+    // Mark done indexes a missing session so the "done" state persists even for the
+    // session you're currently in, which the scanner hasn't seen yet.
+    let (session_id, summary) = resolve_session(&mut idx, prefix, true)?;
+
+    idx.set_manually_done(&session_id, true);
+    idx.save(&path)?;
+
+    println!("Marked session {} done {}", session_id, summary_label(&summary));
     Ok(())
 }
 

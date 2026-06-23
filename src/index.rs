@@ -119,9 +119,9 @@ impl Index {
         Ok(())
     }
 
-    pub fn mark_manually_done(&mut self, session_id: &str) {
+    pub fn toggle_manually_done(&mut self, session_id: &str) {
         if let Some(entry) = self.sessions.iter_mut().find(|s| s.session_id == session_id) {
-            entry.manually_done = true;
+            entry.manually_done = !entry.manually_done;
         }
     }
 
@@ -134,6 +134,12 @@ impl Index {
     pub fn set_flagged(&mut self, session_id: &str, flagged: bool) {
         if let Some(entry) = self.sessions.iter_mut().find(|s| s.session_id == session_id) {
             entry.flagged = flagged;
+        }
+    }
+
+    pub fn set_manually_done(&mut self, session_id: &str, done: bool) {
+        if let Some(entry) = self.sessions.iter_mut().find(|s| s.session_id == session_id) {
+            entry.manually_done = done;
         }
     }
 
@@ -322,21 +328,25 @@ mod tests {
         assert!(index.sessions[0].manually_done);
     }
 
-    // ── mark_manually_done ──────────────────────────────────────────────
+    // ── toggle_manually_done ─────────────────────────────────────────────
 
     #[test]
-    fn mark_manually_done_sets_flag() {
+    fn toggle_manually_done_on_off() {
         let mut index = Index::default();
         index.sessions.push(make_session("abc", SessionStatus::InProgress, 1000));
-        index.mark_manually_done("abc");
+
+        index.toggle_manually_done("abc");
         assert!(index.sessions[0].manually_done);
+
+        index.toggle_manually_done("abc");
+        assert!(!index.sessions[0].manually_done);
     }
 
     #[test]
-    fn mark_manually_done_no_match_is_noop() {
+    fn toggle_manually_done_no_match_is_noop() {
         let mut index = Index::default();
         index.sessions.push(make_session("abc", SessionStatus::InProgress, 1000));
-        index.mark_manually_done("xyz");
+        index.toggle_manually_done("xyz");
         assert!(!index.sessions[0].manually_done);
     }
 
@@ -381,6 +391,26 @@ mod tests {
         index.sessions.push(s);
         index.set_flagged("abc", false);
         assert!(!index.sessions[0].flagged);
+    }
+
+    // ── set_manually_done ───────────────────────────────────────────────
+
+    #[test]
+    fn set_manually_done_true() {
+        let mut index = Index::default();
+        index.sessions.push(make_session("abc", SessionStatus::InProgress, 1000));
+        index.set_manually_done("abc", true);
+        assert!(index.sessions[0].manually_done);
+    }
+
+    #[test]
+    fn set_manually_done_false() {
+        let mut index = Index::default();
+        let mut s = make_session("abc", SessionStatus::InProgress, 1000);
+        s.manually_done = true;
+        index.sessions.push(s);
+        index.set_manually_done("abc", false);
+        assert!(!index.sessions[0].manually_done);
     }
 
     // ── find_by_prefix ─────────────────────────────────────────────────
