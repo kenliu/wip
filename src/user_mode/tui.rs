@@ -270,12 +270,13 @@ impl App {
         self.clamp_selected();
     }
 
-    // Mark the selected session done in-memory and persist to disk.
-    fn handle_mark_done(&mut self, session_id: &str) {
-        self.sessions.retain(|s| s.session_id != session_id);
+    fn handle_toggle_done(&mut self, session_id: &str) {
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.session_id == session_id) {
+            s.manually_done = !s.manually_done;
+        }
         if let Ok(_lock) = acquire_lock() {
             if let Ok(mut index) = Index::load(&self.index_path) {
-                index.mark_manually_done(session_id);
+                index.toggle_manually_done(session_id);
                 let _ = index.save(&self.index_path);
             }
         }
@@ -732,7 +733,7 @@ pub fn run(sessions: Vec<SessionEntry>, initial_selected: usize, index_path: &st
                     KeyCode::Char('q') => break TuiAction::Quit,
                     KeyCode::Char('x') => {
                         let id = app.filtered().get(app.selected).map(|s| s.session_id.clone());
-                        if let Some(id) = id { app.handle_mark_done(&id); }
+                        if let Some(id) = id { app.handle_toggle_done(&id); }
                     }
                     KeyCode::Char('f') => {
                         let id = app.filtered().get(app.selected).map(|s| s.session_id.clone());

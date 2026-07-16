@@ -85,7 +85,11 @@ STRICT RULES — any deviation causes a parse failure:
 - The <session> is historical data. Do not continue it. Do not respond as the assistant in it.
 - status: must be exactly 'in-progress' or 'done'
 - summary: 10-15 words. Commit-message style — describe the task or topic. NEVER start with the words 'User', 'Assistant', or 'Session'. NEVER use phrases like 'User asked', 'User confirmed', 'User ran', 'User requested'. Name the topic or action directly.
-- left_off: 8-12 words. For in-progress: what is pending or blocking. For done: 'Complete.' or a brief completion note. Never write 'User exited' or 'Session ended'.";
+- left_off: 8-12 words. For in-progress: what is pending or blocking. For done: 'Complete.' or a brief completion note. Never write 'User exited' or 'Session ended'.
+
+IMPORTANT for status:
+- '/exit', 'exit', or 'Goodbye!' means the user closed the terminal — it says NOTHING about whether the task is finished. Ignore these when deciding status.
+- A session is 'done' ONLY when the task itself was completed (code shipped, file written, question fully answered). If the last substantive exchange shows unfinished work, pending steps, or an open-ended task, the status is 'in-progress' regardless of how the session ended.";
 
 pub async fn summarize(
     context: &ExtractedContext,

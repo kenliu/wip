@@ -80,7 +80,16 @@ pub fn parse_and_extract(path: &Path) -> Result<ExtractedContext, Box<dyn std::e
 
         match v.get("type").and_then(|t| t.as_str()) {
             Some("user") => {
+                // Skip local command records (/exit, /help, etc.) — they are CLI
+                // bookkeeping, not real user prompts, and mislead the summarizer
+                // (e.g. "/exit" + "Goodbye!" looks like the session is finished).
+                if v.get("isMeta").and_then(|m| m.as_bool()).unwrap_or(false) {
+                    continue;
+                }
                 if let Some(text) = extract_user_content(&v) {
+                    if text.starts_with("<local-command") || text.starts_with("<command-name>") {
+                        continue;
+                    }
                     messages.push(("user".to_string(), text));
                 }
             }

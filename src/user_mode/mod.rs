@@ -32,7 +32,7 @@ fn save_ui_state(state: &UiState) {
     }
 }
 
-pub async fn run(background_scan: bool, project_dir: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run(background_scan: bool, project_dir: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     if background_scan {
         tokio::spawn(async {
             // Errors are silently dropped — stderr would corrupt the TUI display,

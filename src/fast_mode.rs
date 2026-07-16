@@ -16,7 +16,7 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-pub async fn run(project_dir: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run(project_dir: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     if Command::new("fzf").arg("--version").output().is_err() {
         return Err("fzf is not installed. Install it with: brew install fzf".into());
     }

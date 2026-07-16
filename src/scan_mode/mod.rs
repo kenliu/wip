@@ -66,10 +66,19 @@ pub async fn run(force: bool, silent: bool) -> Result<(), Box<dyn std::error::Er
         return Ok(());
     }
 
-    let _lock = acquire_lock()?;
     let path = index_path();
-    let mut index = Index::load(&path)?;
+    // Load a snapshot WITHOUT holding the lock. It's used only to decide which files
+    // to skip (unchanged since the last scan). We deliberately do NOT hold the index
+    // lock across the summarization loop below: each summarize() is a slow network
+    // call, and holding the exclusive lock for the whole scan would block the TUI
+    // whenever the user flags (`f`) or toggles-done (`x`) a session — those handlers
+    // take the same lock — hanging the app until the scan finishes. Instead we
+    // collect results here and acquire the lock only briefly at the end.
+    let prev_index = Index::load(&path)?;
     let now = now();
+
+    // Summarization results, applied to the index under the lock after the loop.
+    let mut results: Vec<SessionEntry> = Vec::new();
 
     let files: Vec<_> = glob::glob(&session_glob())
         .expect("Invalid glob pattern")
@@ -103,7 +112,7 @@ pub async fn run(force: bool, silent: bool) -> Result<(), Box<dyn std::error::Er
 
         // Skip files that haven't changed since last scan to avoid redundant API calls
         if !force {
-            if let Some(existing) = index.sessions.iter().find(|s| s.path == path_str) {
+            if let Some(existing) = prev_index.sessions.iter().find(|s| s.path == path_str) {
                 if existing.file_modified_at >= file_mtime {
                     continue;
                 }
@@ -149,7 +158,7 @@ pub async fn run(force: bool, silent: bool) -> Result<(), Box<dyn std::error::Er
 
         let file_size_bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
 
-        index.upsert(SessionEntry {
+        results.push(SessionEntry {
             path: path_str,
             session_id,
             provider: "claude-code".to_string(),
@@ -169,6 +178,16 @@ pub async fn run(force: bool, silent: bool) -> Result<(), Box<dyn std::error::Er
             message_count: context.message_count,
             duration_secs: context.duration_secs,
         });
+    }
+
+    // Now take the lock briefly to merge results into the index and persist. We
+    // reload from disk here (rather than reusing prev_index) so that any flag/done
+    // edits the user made via the TUI while the scan was running are preserved —
+    // upsert() keeps the existing flagged/manually_done fields for matched paths.
+    let _lock = acquire_lock()?;
+    let mut index = Index::load(&path)?;
+    for entry in results {
+        index.upsert(entry);
     }
 
     // Prune index entries that are no longer valid. This keeps the index from
