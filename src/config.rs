@@ -49,8 +49,11 @@ pub struct Pricing {
     pub output_tokens_per_million: f64,
 }
 
+/// Default summarization model, shared by the config default and the setup wizard.
+pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
+
 fn default_model() -> String {
-    "claude-sonnet-4-6".to_string()
+    DEFAULT_MODEL.to_string()
 }
 
 pub fn config_path() -> PathBuf {
@@ -119,7 +122,7 @@ mod tests {
         let config = Config {
             scan: ScanConfig {
                 summary_backend: SummaryBackend::Vertex,
-                summary_model: "claude-sonnet-4-6".to_string(),
+                summary_model: "claude-sonnet-5-5".to_string(),
                 vertex_project_id: Some("my-project".to_string()),
                 vertex_region: Some("us-east5".to_string()),
                 ..Default::default()
@@ -138,7 +141,7 @@ mod tests {
     fn config_defaults_applied() {
         let json = r#"{"scan": {}}"#;
         let config: Config = serde_json::from_str(json).unwrap();
-        assert_eq!(config.scan.summary_model, "claude-sonnet-4-6");
+        assert_eq!(config.scan.summary_model, "claude-sonnet-5-5");
         assert_eq!(config.scan.summary_backend, SummaryBackend::Anthropic);
         assert!(config.scan.vertex_project_id.is_none());
         assert!(config.scan.pricing.is_none());

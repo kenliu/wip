@@ -30,6 +30,8 @@ pub enum SummarizerConfig {
 struct AnthropicRequest {
     model: String,
     max_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<Thinking>,
     system: String,
     messages: Vec<ApiMessage>,
 }
@@ -41,11 +43,29 @@ struct VertexRequest {
     // Required by Vertex's Anthropic publisher endpoint
     anthropic_version: String,
     max_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<Thinking>,
     system: String,
     messages: Vec<ApiMessage>,
 }
 
 // ── Shared types ─────────────────────────────────────────────────────────────
+
+#[derive(Serialize, Debug, PartialEq)]
+struct Thinking {
+    #[serde(rename = "type")]
+    thinking_type: String,
+}
+
+/// Sonnet 5.5 thinks by default, and thinking tokens count against our tiny
+/// 256-token max_tokens, which could leave no room for the answer. It rejects
+/// `{type: "disabled"}`, so `between_tools` is how you turn thinking off.
+/// Other models get no `thinking` field (older ones would reject `between_tools`).
+fn thinking_for(model: &str) -> Option<Thinking> {
+    // Vertex IDs may carry an "@version" suffix; compare only the base name.
+    let base = model.split('@').next().unwrap_or(model);
+    (base == "claude-sonnet-5-5").then(|| Thinking { thinking_type: "between_tools".to_string() })
+}
 
 #[derive(Serialize)]
 struct ApiMessage {
@@ -119,6 +139,7 @@ async fn summarize_anthropic(
             model: model.to_string(),
             // 256 tokens is enough for the structured response; keeps cost low
             max_tokens: 256,
+            thinking: thinking_for(model),
             // System prompt separates the directive from session content, making
             // it harder for the model to "continue" the session instead of analyzing it.
             system: PROMPT.to_string(),
@@ -139,8 +160,9 @@ async fn summarize_vertex(
     model: &str,
 ) -> Result<SummaryResponse, Box<dyn std::error::Error>> {
     let token = get_gcloud_token()?;
-    // Global endpoint accepts plain Anthropic model names (e.g. "claude-sonnet-4-6").
-    // Regional endpoints require versioned IDs (e.g. "claude-sonnet-4-6@20250514").
+    // Global endpoint accepts plain Anthropic model names (e.g. "claude-sonnet-5-5").
+    // Older models need versioned IDs on regional endpoints (e.g. "claude-haiku-4-5@20251001");
+    // current-generation models use the bare name everywhere.
     let vertex_model = if region == "global" {
         model.to_string()
     } else {
@@ -167,6 +189,7 @@ async fn summarize_vertex(
         .json(&VertexRequest {
             anthropic_version: "vertex-2023-10-16".to_string(),
             max_tokens: 256,
+            thinking: thinking_for(&vertex_model),
             system: PROMPT.to_string(),
             messages: vec![
                 ApiMessage { role: "user".to_string(), content: build_context(context) },
@@ -185,6 +208,8 @@ fn to_vertex_model(anthropic_model: &str) -> String {
         return anthropic_model.to_string();
     }
     let versioned = match anthropic_model {
+        // Current-generation models use the bare ID on Vertex; no "@version" suffix.
+        "claude-sonnet-5-5" => "claude-sonnet-5-5",
         "claude-opus-4-7" => "claude-opus-4-7@20250514",
         "claude-sonnet-4-6" => "claude-sonnet-4-6@20250514",
         "claude-sonnet-4-5" => "claude-sonnet-4-5@20251001",
@@ -293,6 +318,32 @@ pub(crate) fn parse_response(text: &str) -> Result<(SessionStatus, String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sonnet_5_5_turns_thinking_off() {
+        let t = thinking_for("claude-sonnet-5-5").unwrap();
+        assert_eq!(t.thinking_type, "between_tools");
+        assert!(thinking_for("claude-sonnet-5-5@20260101").is_some());
+    }
+
+    #[test]
+    fn other_models_send_no_thinking_field() {
+        assert!(thinking_for("claude-sonnet-4-6").is_none());
+        assert!(thinking_for("claude-haiku-4-5@20251001").is_none());
+        let req = AnthropicRequest {
+            model: "claude-sonnet-4-6".into(),
+            max_tokens: 256,
+            thinking: None,
+            system: String::new(),
+            messages: vec![],
+        };
+        assert!(!serde_json::to_string(&req).unwrap().contains("thinking"));
+    }
+
+    #[test]
+    fn sonnet_5_5_uses_bare_vertex_id() {
+        assert_eq!(to_vertex_model("claude-sonnet-5-5"), "claude-sonnet-5-5");
+    }
 
     #[test]
     fn parse_in_progress() {

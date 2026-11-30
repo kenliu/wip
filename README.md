@@ -141,7 +141,7 @@ gcloud auth application-default login
     "summary_backend": "vertex",
     "vertex_project_id": "my-gcp-project",
     "vertex_region": "us-east5",
-    "summary_model": "claude-sonnet-4-6"
+    "summary_model": "claude-sonnet-5-5"
   }
 }
 ```
@@ -151,9 +151,9 @@ gcloud auth application-default login
 | `summary_backend` | no | `"anthropic"` | `"anthropic"` or `"vertex"` |
 | `vertex_project_id` | when using vertex | — | GCP project ID |
 | `vertex_region` | no | `"us-east5"` | Vertex AI region |
-| `summary_model` | no | `"claude-sonnet-4-6"` | Model name (Anthropic format; translated to Vertex format automatically) |
+| `summary_model` | no | `"claude-sonnet-5-5"` | Model name (Anthropic format; translated to Vertex format automatically) |
 
-Model names are translated automatically — for example `claude-sonnet-4-6` becomes `claude-sonnet-4-6@20250514` on Vertex. If you need a specific version, set `summary_model` to the full Vertex model ID (e.g. `claude-sonnet-4-6@20250514`) and it will be used as-is.
+Model names are translated automatically on regional Vertex endpoints — for example `claude-haiku-4-5` becomes `claude-haiku-4-5@20251001`. Current-generation models such as `claude-sonnet-5-5` use the bare name. If you need a specific version, set `summary_model` to the full Vertex model ID (e.g. `claude-haiku-4-5@20251001`) and it will be used as-is.
 
 No API key is stored or needed when using the Vertex backend — credentials come from ADC (`gcloud auth application-default login` or `GOOGLE_APPLICATION_CREDENTIALS`).
 

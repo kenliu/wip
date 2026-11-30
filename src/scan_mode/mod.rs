@@ -5,7 +5,7 @@
 pub mod jsonl_parser;
 pub mod lm_summarizer;
 
-use crate::config::{config_path, Config, ScanConfig, SummaryBackend};
+use crate::config::{config_path, Config, ScanConfig, SummaryBackend, DEFAULT_MODEL};
 use crate::index::{acquire_lock, index_path, Index, SessionEntry, SessionStatus};
 use lm_summarizer::SummarizerConfig;
 use std::io::Write;
@@ -264,7 +264,7 @@ fn build_summarizer_config() -> Result<SummarizerConfig, Box<dyn std::error::Err
             return match std::env::var("ANTHROPIC_API_KEY") {
                 Ok(api_key) if !api_key.is_empty() => Ok(SummarizerConfig::Anthropic {
                     api_key,
-                    model: "claude-sonnet-4-6".to_string(),
+                    model: DEFAULT_MODEL.to_string(),
                 }),
                 _ => Err(setup_guide().into()),
             };
@@ -328,7 +328,7 @@ fn run_setup_wizard(config_path: &std::path::Path) -> Result<(), Box<dyn std::er
             summary_backend: SummaryBackend::Vertex,
             // Explicitly set the model — Default::default() for String is "",
             // not the serde default, so we must populate it here.
-            summary_model: "claude-sonnet-4-6".to_string(),
+            summary_model: DEFAULT_MODEL.to_string(),
             vertex_project_id: Some(project_id),
             vertex_region: Some(region),
             ..Default::default()
@@ -336,7 +336,7 @@ fn run_setup_wizard(config_path: &std::path::Path) -> Result<(), Box<dyn std::er
     } else {
         ScanConfig {
             summary_backend: SummaryBackend::Anthropic,
-            summary_model: "claude-sonnet-4-6".to_string(),
+            summary_model: DEFAULT_MODEL.to_string(),
             ..Default::default()
         }
     };
@@ -347,7 +347,7 @@ fn run_setup_wizard(config_path: &std::path::Path) -> Result<(), Box<dyn std::er
     eprintln!("\nCreated {}.", config_path.display());
 
     if use_vertex {
-        eprintln!("Using model: claude-sonnet-4-6 (edit summary_model in config to change)");
+        eprintln!("Using model: {DEFAULT_MODEL} (edit summary_model in config to change)");
         eprintln!("If you haven't already, authenticate with GCP:");
         eprintln!("  gcloud auth application-default login");
     } else {
